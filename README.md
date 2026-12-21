@@ -1,6 +1,24 @@
 # AmazeyinBar
 
-**用量、日历、通知，一眼尽览。** AmazeyinBar 常驻 macOS 菜单栏，集中展示多个 ChatGPT 账号的 5H / 7D 用量、当天日期与月历，也能把任意服务的 Webhook 消息送到系统通知。
+**在 Windows 截图，到另一台 Windows 或 Mac 直接粘贴。** AmazeyinBar 在系统托盘或菜单栏接收剪贴板、Webhook 通知和局域网音频，也能查看日历与账号剩余额度。
+
+## [下载 v1.1.0](https://github.com/amazeyin2/AmazeyinBar/releases/tag/v1.1.0)
+
+| 文件 | 用途 |
+| --- | --- |
+| [AmazeyinBar-windows-x64.zip](https://github.com/amazeyin2/AmazeyinBar/releases/download/v1.1.0/AmazeyinBar-windows-x64.zip) | Windows 接收端，不含发送功能 |
+| [ClipboardSender-windows-x64.zip](https://github.com/amazeyin2/AmazeyinBar/releases/download/v1.1.0/ClipboardSender-windows-x64.zip) | Windows 发送端，不含接收服务 |
+| [AmazeyinBar-macos.zip](https://github.com/amazeyin2/AmazeyinBar/releases/download/v1.1.0/AmazeyinBar-macos.zip) | macOS 菜单栏接收端 |
+
+### Windows 快速开始
+
+1. 在接收电脑解压运行 `AmazeyinBar.exe`，点「启动服务」，打开「接收剪贴板」，复制配对码。仅在可信专用网络放行 TCP 8787。关闭窗口收起到托盘，右键可退出。
+2. 在另一台 Windows 解压运行 `ClipboardSender.exe`，填入接收端 IP、配对码，点击「开始同步」。不要向本机发送。使用默认图片模式时，按 Win + Shift + S 截图，等待发送成功后在接收端按 Ctrl + V。Mac 接收方式见下文。
+3. 完整模式会同步新复制的文本（包括敏感内容），普通文件需逐批确认。Windows 文件存放在 `%LOCALAPPDATA%\AmazeyinBar\Received`，可在资源管理器中粘贴，使用后自行清理。锁屏拒收，关闭接收或重启服务后需重新配对。
+
+Windows 版支持基础月历和 HTTPS Sub2API 后台查询（密钥仅本次运行使用），不含 Mac 的系统日程或浏览器导入。通知接口为 POST `/notify`，在「复制通知令牌」后通过 `X-Webhook-Token` 请求头传递；每次启动服务会重新生成令牌。可选的 `/lock` 与 `/unlock` 共用令牌，后者只请求唤醒显示器。传音默认关闭，开启后监听 UDP 49831。服务监听所有 IPv4 接口，通知和音频没有传输加密，不要暴露到公网。
+
+### macOS 菜单栏
 
 ![AmazeyinBar v1.0.7 日历与用量面板](docs/amazeyinbar-calendar-preview.png)
 
@@ -20,11 +38,11 @@
 - 新增开机自启与局域网音频接收开关；锁屏期间暂停用量刷新，解锁后继续。
 - 更新界面配色与布局，保留通用 Webhook 通知及原有账号导入方式。
 
-## 功能
+## macOS 功能
 
-- 状态栏以圆环显示账号 5H、7D 用量及公历日期、星期；可配置显示模式与账号数量（1–10 个）。
+- 状态栏以圆环显示账号 5H、7D 剩余用量（100% 减去已用百分比）及公历日期、星期；可配置显示模式与账号数量（1–10 个）。
 - 月历显示农历、节日、节气、中国法定节假日与补班标记，并可查看或右键添加 macOS 系统日程。
-- 下拉菜单以蓝色 5H 卡片、绿色 7D 卡片展示用量、重置时间与倒计时，并可切换到设置页。
+- 下拉菜单以蓝色 5H 卡片、绿色 7D 卡片展示剩余用量、重置时间与倒计时，并可切换到设置页。
 - 支持定时刷新和“立即刷新”。
 - 锁屏期间暂停额度刷新，解锁后立即更新。
 - 支持从剪贴板粘贴 ChatGPT 请求 cURL 导入账号。
@@ -53,7 +71,28 @@
 
 系统日程需要 macOS 日历访问权限，拒绝权限后仍可查看其他日期信息。中国法定节假日及调休来自 [holiday-cn](https://github.com/NateScarlet/holiday-cn)，按年下载并缓存到 `~/Library/Application Support/GPTUsageBar/holidays/`，每天检查更新。离线时使用缓存；未公布的年份不会推测放假安排。数据源采用 MIT 许可，Copyright © 2019 NateScarlet，详见[原项目许可证](https://github.com/NateScarlet/holiday-cn/blob/master/LICENSE)。节气使用本地近似算法计算。
 
-### Windows 音频传到 Mac
+### Windows 剪贴板同步到 Mac
+
+1. 在 Mac 启用 Webhook，在设置里打开「接收剪贴板」，点击「复制配对码」。此操作会替换 Mac 当前剪贴板。配对码只交给可信设备，关闭接收或重启 App 后需要重新配对。
+2. 在 Windows x64 双击 `ClipboardSender.exe`，填写 Mac 局域网 IP（非默认端口使用 `IP:端口`）及配对码。首次点击「开始同步」后，客户端会记住地址，并用 Windows 当前用户的 DPAPI 加密保存配对码。更换地址或 Mac 端更换配对码后需要重新输入。两端时间误差需小于 30 秒。
+3. 默认选择「仅图片和截图」。点击「开始同步」后用 `Win + Shift + S` 截图，等窗口提示「已发送图片」，即可在 Mac 备忘录、聊天窗口等支持图片的应用中按 `⌘V` 粘贴。
+4. 选择「图片、文本和文件」还会自动发送新复制的纯文本（可能包括密码），普通文件会逐批弹窗确认。文件保存在 Mac 的 `~/Downloads/AmazeyinBar-<随机标识>/`，可在 Finder 中粘贴；用完后可手动删除。每次最多 32 个文件，不支持文件夹。
+
+点击 × 仅收起到系统托盘，正在进行的同步会继续。双击托盘图标或再次运行程序可打开配置，右键可停止同步或退出。复制文件需要确认时会重新显示窗口。
+
+「开机自启」默认关闭，开启后在当前 Windows 用户登录时启动到托盘，不自动发送。另选「自启后自动同步图片和截图」才会用已保存的配对信息自动同步新图片，不会自动开启文本和文件同步。移动程序后请重新设置自启。
+
+接收默认关闭，Mac 锁屏时拒收。仅在可信局域网使用，勿将 Webhook 暴露至公网。发送端以 AES-GCM 加密内容后 POST 到 `/clipboard`（默认 TCP 8787），不使用通知令牌。单次上限 16 MiB（含文件名和长度字段），图片上限 3200 万像素。失败后请重新复制。
+
+Windows 两端使用 .NET 10 SDK 独立构建：
+
+```bash
+dotnet run --project Tests/ReceiverChecks
+dotnet publish server/windows/AmazeyinBar.csproj -c Release -o dist/server
+dotnet publish clients/windows/ClipboardSender.csproj -c Release -o dist/client
+```
+
+### Windows 音频传到 Mac（默认关闭）
 
 在菜单中的“允许远程锁屏请求”下方打开“允许传音”。AmazeyinBar 会监听 UDP `49831`，等待 Windows 端发送音频；开关状态保存到配置文件，并在下次启动时恢复。关闭开关即停止接收并释放端口。独立版 `LanAudioReceiver` 使用相同端口，使用内置接收端前请先退出独立版。
 
@@ -183,9 +222,9 @@ open dist/AmazeyinBar.app
 
 ## 发布
 
-推送 `v*` 标签会自动触发 GitHub Actions，在 macOS 构建并创建包含 `AmazeyinBar-macos.zip` 的 Release。
+推送 `v*` 标签会自动触发 GitHub Actions，测试并构建两个独立 Windows x64 包和一个 macOS 包，全部成功后发布。
 
 ```bash
-git tag -a v1.0.7 -m "AmazeyinBar v1.0.7"
-git push origin v1.0.7
+git tag -a v1.1.0 -m "AmazeyinBar v1.1.0"
+git push origin v1.1.0
 ```

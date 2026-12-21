@@ -16,14 +16,60 @@ on:
         default: ""
 
 jobs:
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Check sender and receiver interoperability
+        run: dotnet run --project Tests/ReceiverChecks -c Release
+      - name: Publish receiver
+        run: dotnet publish server/windows/AmazeyinBar.csproj -c Release -o dist/server
+      - name: Publish sender
+        run: dotnet publish clients/windows/ClipboardSender.csproj -c Release -o dist/client
+      - name: Check startup and package separate executables
+        shell: pwsh
+        run: |
+          foreach ($item in @("server/AmazeyinBar", "client/ClipboardSender")) {
+            $exe = "dist/$item.exe"
+            $process = Start-Process -FilePath (Resolve-Path $exe).Path -PassThru
+            try {
+              if ($process.WaitForExit(6000)) { throw "$item exited during startup" }
+            } finally {
+              if (!$process.HasExited) { Stop-Process -Id $process.Id -Force }
+            }
+            $name = Split-Path $item -Leaf
+            Compress-Archive -Path $exe -DestinationPath "dist/$name-windows-x64.zip"
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-packages
+          path: dist/*-windows-x64.zip
+          if-no-files-found: error
+
   build-and-release:
+    needs: windows
     runs-on: macos-latest
     permissions:
       contents: write
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v5
+        with:
+          name: windows-packages
+          path: dist
+
+      - name: Check Mac clipboard
+        run: |
+          swiftc -swift-version 6 Sources/GPTUsageBarApp/ClipboardSession.swift Tests/ClipboardTests/ClipboardTests.swift -o "$RUNNER_TEMP/clipboard-tests"
+          "$RUNNER_TEMP/clipboard-tests"
 
       - name: Build app bundle
         run: |
@@ -38,10 +84,13 @@ jobs:
       - name: Resolve release metadata
         id: meta
         shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag_name }}
+          INPUT_TITLE: ${{ inputs.release_name }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG_NAME="${{ github.event.inputs.tag_name }}"
-            RELEASE_NAME="${{ github.event.inputs.release_name }}"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG_NAME="$INPUT_TAG"
+            RELEASE_NAME="$INPUT_TITLE"
           else
             TAG_NAME="${GITHUB_REF_NAME}"
             RELEASE_NAME=""
@@ -62,7 +111,11 @@ jobs:
         with:
           tag_name: ${{ steps.meta.outputs.tag_name }}
           name: ${{ steps.meta.outputs.release_name }}
-          files: dist/AmazeyinBar-macos.zip
+          fail_on_unmatched_files: true
+          files: |
+            dist/AmazeyinBar-macos.zip
+            dist/AmazeyinBar-windows-x64.zip
+            dist/ClipboardSender-windows-x64.zip
           body_path: ${{ steps.meta.outputs.body_path }}
           generate_release_notes: true
           draft: false
