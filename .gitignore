@@ -2,3 +2,9 @@
 .build/
 .swiftpm/
 dist/
+clients/windows/bin/
+clients/windows/obj/
+server/**/bin/
+server/**/obj/
+Tests/**/obj/
+Tests/**/bin/
