@@ -103,7 +103,9 @@ private enum StatusBarRenderer {
     }
 
     private static func drawRing(item: StatusUsageItem, in rect: NSRect) {
-        let progress = min(max(CGFloat(item.utilization ?? 0) / 100.0, 0), 1)
+        let remaining = item.utilization.map(UsageWindow.remainingPercent(for:))
+        let progress = CGFloat(remaining ?? 0) / 100
+        let color = ringColor(for: item)
         let center = CGPoint(x: rect.midX, y: rect.midY)
         let radius = rect.width / 2 - 1.8
         let lineWidth: CGFloat = 3.2
@@ -117,19 +119,25 @@ private enum StatusBarRenderer {
         NSColor.white.withAlphaComponent(0.22).setStroke()
         trackPath.stroke()
 
-        let progressPath = NSBezierPath()
-        progressPath.lineWidth = lineWidth
-        progressPath.lineCapStyle = .round
-        progressPath.appendArc(withCenter: center, radius: radius, startAngle: startAngle, endAngle: progressEndAngle, clockwise: true)
-        ringColor(for: item).setStroke()
-        progressPath.stroke()
+        if progress > 0 {
+            let progressPath = NSBezierPath()
+            progressPath.lineWidth = lineWidth
+            progressPath.lineCapStyle = .round
+            if progress == 1 {
+                progressPath.appendOval(in: NSRect(x: center.x - radius, y: center.y - radius, width: 2 * radius, height: 2 * radius))
+            } else {
+                progressPath.appendArc(withCenter: center, radius: radius, startAngle: startAngle, endAngle: progressEndAngle, clockwise: true)
+            }
+            color.setStroke()
+            progressPath.stroke()
+        }
 
-        let text = item.utilization.map(String.init) ?? "--"
+        let text = remaining.map(String.init) ?? "--"
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
         let attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 7.5, weight: .bold),
-            .foregroundColor: NSColor.white,
+            .foregroundColor: progress == 0 && (remaining == 0 || item.hasError) ? color : NSColor.white,
             .paragraphStyle: paragraph,
         ]
         let textRect = NSRect(x: rect.minX, y: rect.midY - 4.8, width: rect.width, height: 10)

@@ -230,12 +230,12 @@ final class UsageStore: ObservableObject {
         center.addObserver(self, selector: #selector(screenDidUnlock), name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
     }
 
-    @objc private func screenDidLock(_ notification: Notification) {
-        setScreenLocked(true)
+    @objc nonisolated private func screenDidLock(_ notification: Notification) {
+        Task { @MainActor [weak self] in self?.setScreenLocked(true) }
     }
 
-    @objc private func screenDidUnlock(_ notification: Notification) {
-        setScreenLocked(false)
+    @objc nonisolated private func screenDidUnlock(_ notification: Notification) {
+        Task { @MainActor [weak self] in self?.setScreenLocked(false) }
     }
 
     private func setScreenLocked(_ locked: Bool) {

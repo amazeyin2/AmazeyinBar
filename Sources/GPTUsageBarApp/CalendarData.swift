@@ -209,11 +209,15 @@ final class CalendarStore: ObservableObject {
         NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
-    @objc private func timeDidChange(_ notification: Notification) { updateToday() }
+    @objc nonisolated private func timeDidChange(_ notification: Notification) {
+        Task { @MainActor [weak self] in self?.updateToday() }
+    }
 
-    @objc private func eventsDidChange(_ notification: Notification) {
-        loadEvents()
-        loadVisibleEventDays()
+    @objc nonisolated private func eventsDidChange(_ notification: Notification) {
+        Task { @MainActor [weak self] in
+            self?.loadEvents()
+            self?.loadVisibleEventDays()
+        }
     }
 
     func updateToday() {

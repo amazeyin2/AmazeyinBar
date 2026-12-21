@@ -9,6 +9,11 @@ import SwiftUI
 final class WebhookStore: NSObject, ObservableObject {
     private static let lockPath = "/lock"
     private static let unlockPath = "/unlock"
+    @Published private(set) var clipboardSession: ClipboardSession?
+
+    func setClipboardReceiving(_ enabled: Bool) {
+        clipboardSession = enabled && currentConfig?.enabled == true ? ClipboardSession() : nil
+    }
     @Published private(set) var endpointSummary = "未启用"
     @Published private(set) var lastNotificationSummary: String?
     @Published private(set) var authorizationSummary = "未检查"
@@ -94,7 +99,8 @@ final class WebhookStore: NSObject, ObservableObject {
         currentConfig = config
         listener?.cancel()
         listener = nil
-        log("Apply config: \(String(describing: config))")
+        if config?.enabled != true { clipboardSession = nil }
+        log("Apply webhook configuration")
 
         guard let config, config.enabled else {
             endpointSummary = "未启用"
@@ -150,10 +156,10 @@ final class WebhookStore: NSObject, ObservableObject {
 
     nonisolated private func handle(connection: NWConnection, config: WebhookConfig) {
         connection.start(queue: .global(qos: .userInitiated))
-        receive(on: connection, config: config, buffer: Data())
+        receive(on: connection, config: config, buffer: RequestBuffer())
     }
 
-    nonisolated private func receive(on connection: NWConnection, config: WebhookConfig, buffer: Data) {
+    nonisolated private func receive(on connection: NWConnection, config: WebhookConfig, buffer: RequestBuffer) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, isComplete, error in
             guard let self else { return }
 
@@ -162,15 +168,23 @@ final class WebhookStore: NSObject, ObservableObject {
                 return
             }
 
-            var nextBuffer = buffer
             if let data {
-                nextBuffer.append(data)
+                buffer.data.append(data)
             }
 
-            if let request = HTTPRequestParser.parse(nextBuffer), request.isComplete {
-                Task { @MainActor in
-                    await self.process(request: request, on: connection, config: config)
+            guard buffer.data.count <= ClipboardSession.maxPacketBytes + 16384 else {
+                self.respond(on: connection, status: 413, body: ["ok": false, "error": "Request too large"])
+                return
+            }
+            do {
+                if let request = try HTTPRequestParser.parse(buffer.data) {
+                    Task { @MainActor in
+                        await self.process(request: request, on: connection, config: config)
+                    }
+                    return
                 }
+            } catch {
+                self.respond(on: connection, status: 400, body: ["ok": false, "error": "Invalid HTTP headers"])
                 return
             }
 
@@ -179,11 +193,30 @@ final class WebhookStore: NSObject, ObservableObject {
                 return
             }
 
-            self.receive(on: connection, config: config, buffer: nextBuffer)
+            self.receive(on: connection, config: config, buffer: buffer)
         }
     }
 
     private func process(request: HTTPRequest, on connection: NWConnection, config: WebhookConfig) async {
+        if request.path == "/clipboard" {
+            guard request.method == "POST" else {
+                respond(on: connection, status: 405, body: ["ok": false])
+                return
+            }
+            guard clipboardSession != nil,
+                  let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+                  session["CGSSessionScreenIsLocked"] as? Bool != true else {
+                respond(on: connection, status: 403, body: ["ok": false])
+                return
+            }
+            guard let content = clipboardSession?.accept(request.body) else {
+                respond(on: connection, status: 401, body: ["ok": false])
+                return
+            }
+            let ok = (try? content.write(to: .general, downloads: .downloadsDirectory)) == true
+            respond(on: connection, status: ok ? 200 : 500, body: ["ok": ok])
+            return
+        }
         let isNotificationRequest = request.path == config.normalizedPath
         let isLockRequest = request.path == Self.lockPath
         let isUnlockRequest = request.path == Self.unlockPath
@@ -424,7 +457,6 @@ private struct HTTPRequest {
     let headers: [String: String]
     let body: Data
     let queryItems: [String: String]
-    let isComplete: Bool
 
     func isAuthorized(expectedToken: String) -> Bool {
         if queryItems["token"] == expectedToken {
@@ -485,9 +517,15 @@ private enum WebhookError: LocalizedError {
     }
 }
 
+// A connection starts its next receive only after the previous callback finishes appending.
+private final class RequestBuffer: @unchecked Sendable {
+    var data = Data()
+}
+
 private enum HTTPRequestParser {
-    static func parse(_ data: Data) -> HTTPRequest? {
-        guard let separatorRange = data.range(of: Data("\r\n\r\n".utf8)) else {
+    static func parse(_ data: Data) throws -> HTTPRequest? {
+        guard let separatorRange = data.prefix(16384).range(of: Data("\r\n\r\n".utf8)) else {
+            if data.count >= 16384 { throw WebhookError.invalidPayload }
             return nil
         }
 
@@ -514,22 +552,24 @@ private enum HTTPRequestParser {
             headers[key] = value
         }
 
-        let contentLength = Int(headers["content-length"] ?? "") ?? 0
+        guard let contentLength = Int(headers["content-length"] ?? "0"),
+              contentLength >= 0, contentLength <= ClipboardSession.maxPacketBytes,
+              headers["transfer-encoding"] == nil else {
+            throw WebhookError.invalidPayload
+        }
         let bodyStart = separatorRange.upperBound
         let bodyLength = data.count - bodyStart
-        let isComplete = bodyLength >= contentLength
-        let bodyEnd = min(bodyStart + contentLength, data.count)
-        let body = bodyStart <= bodyEnd ? data.subdata(in: bodyStart..<bodyEnd) : Data()
+        guard bodyLength >= contentLength else { return nil }
+        let body = data.subdata(in: bodyStart..<(bodyStart + contentLength))
 
-        let queryItems = Dictionary(uniqueKeysWithValues: (url?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        let queryItems = Dictionary((url?.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { first, _ in first })
 
         return HTTPRequest(
             method: method,
             path: path,
             headers: headers,
             body: body,
-            queryItems: queryItems,
-            isComplete: isComplete
+            queryItems: queryItems
         )
     }
 }
@@ -543,6 +583,7 @@ private enum HTTPResponse {
         case 403: "Forbidden"
         case 404: "Not Found"
         case 405: "Method Not Allowed"
+        case 413: "Payload Too Large"
         default: "Internal Server Error"
         }
     }

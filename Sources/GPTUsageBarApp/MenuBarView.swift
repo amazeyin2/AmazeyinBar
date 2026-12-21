@@ -215,6 +215,29 @@ struct MenuBarView: View {
 
             lockRequestsToggle
             audioReceivingToggle
+            HStack(spacing: 8) {
+                Image(systemName: "doc.on.clipboard").frame(width: 16)
+                Text("接收剪贴板").font(.body.weight(.medium))
+                Spacer(minLength: 0)
+                if let session = webhookStore.clipboardSession {
+                    Button("复制配对码") {
+                        let board = NSPasteboard.general
+                        board.clearContents()
+                        board.setString(session.pairingCode, forType: .string)
+                    }
+                    .buttonStyle(.borderless)
+                } else {
+                    Text(configStore.config.webhook?.enabled == true ? "已关闭" : "需启用 Webhook")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Toggle("接收剪贴板", isOn: Binding(
+                    get: { webhookStore.clipboardSession != nil },
+                    set: { webhookStore.setClipboardReceiving($0) }
+                )).labelsHidden().toggleStyle(.switch)
+            }
+            .padding(.leading, 8)
+            .padding(.vertical, 2)
+            .disabled(configStore.config.webhook?.enabled != true)
             launchAtLoginToggle
         }
     }
@@ -682,8 +705,9 @@ private struct AccountSection: View {
                     .font(.system(size: 13, weight: .semibold))
                 Text(title)
                     .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                Text("\(window.utilization)%")
+                Text("剩余 \(window.remainingPercent)%")
                     .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .lineLimit(1)
                 Spacer(minLength: 0)
             }
             .foregroundStyle(.white)

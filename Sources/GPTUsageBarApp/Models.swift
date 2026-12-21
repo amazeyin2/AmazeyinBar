@@ -11,6 +11,12 @@ struct UsageWindow {
     let resetsAt: Date
     let remainingSeconds: Int
     let windowStats: WindowStats
+
+    var remainingPercent: Int { Self.remainingPercent(for: utilization) }
+
+    static func remainingPercent(for utilization: Int) -> Int {
+        100 - min(max(utilization, 0), 100)
+    }
 }
 
 struct WindowStats: Decodable {
