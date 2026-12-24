@@ -21,6 +21,7 @@ final class WebhookStore: NSObject, ObservableObject {
     private let configStore: ConfigStore
     private let notificationCenter = UNUserNotificationCenter.current()
     private var listener: NWListener?
+    private var authorizationCancellable: AnyCancellable?
     private var configCancellable: AnyCancellable?
     private var currentConfig: WebhookConfig?
     private let logFileURL: URL
@@ -31,6 +32,21 @@ final class WebhookStore: NSObject, ObservableObject {
         super.init()
         notificationCenter.delegate = self
         log("WebhookStore init")
+        configCancellable = configStore.$config
+            .map(\.webhook)
+            .removeDuplicates()
+            .sink { [weak self] webhook in
+                self?.apply(config: webhook)
+            }
+        authorizationCancellable = configStore.$config
+            .map(\.notificationsAllowed)
+            .removeDuplicates()
+            .sink { [weak self] allowed in
+                if allowed { self?.requestNotificationAuthorization() }
+            }
+    }
+
+    private func requestNotificationAuthorization() {
         notificationCenter.requestAuthorization(options: [.alert, .badge, .sound]) { [weak self] granted, error in
             Task { @MainActor in
                 if let error {
@@ -42,17 +58,6 @@ final class WebhookStore: NSObject, ObservableObject {
                 }
                 await self?.refreshAuthorizationStatus()
             }
-        }
-
-        configCancellable = configStore.$config.sink { [weak self] config in
-            Task { @MainActor in
-                self?.apply(config: config.webhook)
-            }
-        }
-
-        apply(config: configStore.config.webhook)
-        Task { @MainActor in
-            await refreshAuthorizationStatus()
         }
     }
 
@@ -78,6 +83,7 @@ final class WebhookStore: NSObject, ObservableObject {
     }
 
     func sendTestNotification() async {
+        guard configStore.config.notificationsAllowed else { return }
         let settings = await notificationCenter.notificationSettings()
         guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else {
             log("Test notification blocked by authorization status: \(settings.authorizationStatus.rawValue)")
@@ -286,13 +292,16 @@ final class WebhookStore: NSObject, ObservableObject {
     }
 
     private func presentNotification(_ payload: WebhookNotificationPayload) async {
+        let summary = [payload.title, payload.message]
+            .filter { !$0.isEmpty }
+            .joined(separator: " - ")
+        lastNotificationSummary = summary.isEmpty ? "收到一条通知" : summary
+
+        guard configStore.config.notificationsAllowed else { return }
         let settings = await notificationCenter.notificationSettings()
-        if settings.authorizationStatus != .authorized && settings.authorizationStatus != .provisional {
+        guard configStore.config.notificationsAllowed else { return }
+        guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else {
             log("Native notification unavailable, authorization status: \(settings.authorizationStatus.rawValue)")
-            let summary = [payload.title, payload.message]
-                .filter { !$0.isEmpty }
-                .joined(separator: " - ")
-            lastNotificationSummary = summary.isEmpty ? "收到一条通知" : summary
             return
         }
 
@@ -312,11 +321,6 @@ final class WebhookStore: NSObject, ObservableObject {
         } catch {
             log("Notification queue failed: \(error.localizedDescription)")
         }
-
-        let summary = [payload.title, payload.message]
-            .filter { !$0.isEmpty }
-            .joined(separator: " - ")
-        lastNotificationSummary = summary.isEmpty ? "收到一条通知" : summary
     }
 
     private func lockScreen() async {
@@ -439,7 +443,9 @@ extension WebhookStore: UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        [.banner, .list, .sound]
+        await MainActor.run {
+            configStore.config.notificationsAllowed ? [.banner, .list, .sound] : []
+        }
     }
 }
 

@@ -17,6 +17,7 @@ struct MenuBarView: View {
 
     private enum MenuPane: String {
         case calendar = "日历"
+        case performance = "性能"
         case settings = "设置"
     }
 
@@ -36,31 +37,36 @@ struct MenuBarView: View {
             )
             .compositingGroup()
 
-            if selectedPane == .calendar {
-                CalendarPanelView(onShowSettings: { selectedPane = .settings })
-            } else {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        Button { selectedPane = .calendar } label: {
-                            Image(systemName: "chevron.left")
-                                .frame(width: 24, height: 24)
-                        }
-                        .buttonStyle(.plain)
-                        .help("返回日历")
-                        .accessibilityLabel("返回日历")
-                        Text("设置")
-                            .font(.system(size: 18, weight: .semibold))
-                    }
-                    .padding(.horizontal, 6)
+            Picker("面板", selection: $selectedPane) {
+                Text("日历").tag(MenuPane.calendar)
+                Text("性能").tag(MenuPane.performance)
+                Text("设置").tag(MenuPane.settings)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            switch selectedPane {
+            case .calendar:
+                CalendarPanelView()
+            case .performance:
+                PerformancePanel()
+            case .settings:
+                VStack(alignment: .leading, spacing: 6) {
                     CalendarSettingsControls()
                     Divider()
-                    actionButtons
+                    settingsControls
+                    Divider()
+                    shortcuts
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            Divider()
-            header
+            if usageStore.isRefreshing || usageStore.isImporting || usageStore.lastError != nil
+                || usageStore.lastImportMessage != nil || webhookStore.lastNotificationSummary != nil
+                || configurationError != nil {
+                Divider()
+                statusMessages
+            }
             Divider()
             HoverActionButton("退出", icon: "power", isDestructive: true) {
                 NSApplication.shared.terminate(nil)
@@ -109,7 +115,7 @@ struct MenuBarView: View {
         }
     }
 
-    private var header: some View {
+    private var statusMessages: some View {
         VStack(alignment: .leading, spacing: 10) {
             if usageStore.isRefreshing || usageStore.isImporting {
                 HStack(spacing: 6) {
@@ -120,13 +126,6 @@ struct MenuBarView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-
-            StatusRow(
-                icon: "network",
-                title: "Webhook",
-                value: webhookStore.endpointSummary,
-                statusColor: webhookStore.statusColor
-            )
 
             if let lastError = usageStore.lastError {
                 StatusRow(
@@ -167,52 +166,52 @@ struct MenuBarView: View {
         }
     }
 
-    private var actionButtons: some View {
+    private var settingsControls: some View {
         VStack(alignment: .leading, spacing: 2) {
             statusBarModePicker
             statusBarAccountLimitPicker
-
-            HoverActionButton("立即刷新", icon: "arrow.clockwise") {
-                Task { await usageStore.refresh(forceReloadConfig: true) }
+            Toggle(isOn: Binding(
+                get: { configStore.config.showRunCat ?? true },
+                set: { visible in
+                    do {
+                        try configStore.setRunCatVisible(visible)
+                        configurationError = nil
+                    } catch {
+                        configurationError = "保存跑猫设置失败：\(error.localizedDescription)"
+                    }
+                }
+            )) {
+                HStack(spacing: 8) {
+                    Image(systemName: "cat.fill").frame(width: 16)
+                    Text("显示跑猫").font(.body.weight(.medium))
+                    Spacer(minLength: 0)
+                    Text("跟随 CPU 和内存负载").font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
             }
+            .toggleStyle(.switch)
 
-            HoverActionButton("重新加载配置", icon: "gearshape") {
-                Task { await usageStore.reloadConfiguration() }
-            }
-
-            HoverActionButton("从剪贴板 cURL 导入 ChatGPT 账号", icon: "doc.on.clipboard") {
-                Task { await usageStore.importFromClipboardCurl() }
-            }
-            .disabled(usageStore.isImporting)
-
-            HoverActionButton("从当前 Chrome 页面导入账号", icon: "globe") {
-                Task { await usageStore.importFromChrome() }
-            }
-            .disabled(usageStore.isImporting)
-
-            HoverActionButton("通过 Sub2API API Key 导入账号", icon: "key.fill") {
-                Sub2APIImportWindowController.shared.show { baseURL, apiKey in
-                    Task { await usageStore.importFromSub2API(baseURL: baseURL, apiKey: apiKey) }
+            launchAtLoginToggle
+            Divider().padding(.vertical, 4)
+            Toggle(isOn: Binding(
+                get: { configStore.config.notificationsAllowed },
+                set: { allowed in
+                    do {
+                        try configStore.setNotificationsAllowed(allowed)
+                        configurationError = nil
+                    } catch {
+                        configurationError = "保存通知设置失败：\(error.localizedDescription)"
+                    }
+                }
+            )) {
+                HStack(spacing: 8) {
+                    Image(systemName: "bell.fill").frame(width: 16)
+                    Text("允许通知").font(.body.weight(.medium))
+                    Spacer(minLength: 0)
                 }
             }
-            .disabled(usageStore.isImporting)
-
-            HoverActionButton("打开配置文件", icon: "doc.text") {
-                configStore.openConfigInEditor()
-            }
-
-            HoverActionButton("在 Finder 中显示配置", icon: "folder") {
-                configStore.revealSupportFolder()
-            }
-
-            HoverActionButton("复制 webhook curl 示例", icon: "terminal") {
-                webhookStore.copySampleCurl()
-            }
-
-            HoverActionButton("发送本机测试通知", icon: "paperplane") {
-                Task { await webhookStore.sendTestNotification() }
-            }
-
+            .toggleStyle(.switch)
+            .help("关闭后不发送系统通知，仍保留最近通知")
             lockRequestsToggle
             audioReceivingToggle
             HStack(spacing: 8) {
@@ -226,8 +225,8 @@ struct MenuBarView: View {
                         board.setString(session.pairingCode, forType: .string)
                     }
                     .buttonStyle(.borderless)
-                } else {
-                    Text(configStore.config.webhook?.enabled == true ? "已关闭" : "需启用 Webhook")
+                } else if configStore.config.webhook?.enabled != true {
+                    Text("需启用 Webhook")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Toggle("接收剪贴板", isOn: Binding(
@@ -235,10 +234,61 @@ struct MenuBarView: View {
                     set: { webhookStore.setClipboardReceiving($0) }
                 )).labelsHidden().toggleStyle(.switch)
             }
-            .padding(.leading, 8)
             .padding(.vertical, 2)
             .disabled(configStore.config.webhook?.enabled != true)
-            launchAtLoginToggle
+        }
+        .padding(.horizontal, 8)
+    }
+
+    private var shortcuts: some View {
+        VStack(spacing: 5) {
+            HStack(spacing: 5) {
+                HoverActionButton("cURL 导入", icon: "doc.on.clipboard") {
+                    Task { await usageStore.importFromClipboardCurl() }
+                }
+                .disabled(usageStore.isImporting)
+                .help("从剪贴板 cURL 导入 ChatGPT 账号")
+                HoverActionButton("Chrome 导入", icon: "globe") {
+                    Task { await usageStore.importFromChrome() }
+                }
+                .disabled(usageStore.isImporting)
+                .help("从当前 Chrome 页面导入账号")
+                HoverActionButton("Sub2API 导入", icon: "key.fill") {
+                    Sub2APIImportWindowController.shared.show { baseURL, apiKey in
+                        Task { await usageStore.importFromSub2API(baseURL: baseURL, apiKey: apiKey) }
+                    }
+                }
+                .disabled(usageStore.isImporting)
+                .help("通过 Sub2API API Key 导入账号")
+            }
+            HStack(spacing: 5) {
+                HoverActionButton("打开配置", icon: "doc.text") {
+                    configStore.openConfigInEditor()
+                }
+                .help("打开配置文件")
+                HoverActionButton("配置目录", icon: "folder") {
+                    configStore.revealSupportFolder()
+                }
+                .help("在 Finder 中显示配置")
+                HoverActionButton("重载配置", icon: "gearshape") {
+                    Task { await usageStore.reloadConfiguration() }
+                }
+                .help("重新加载配置")
+            }
+            HStack(spacing: 5) {
+                HoverActionButton("立即刷新", icon: "arrow.clockwise") {
+                    Task { await usageStore.refresh(forceReloadConfig: true) }
+                }
+                HoverActionButton("复制示例", icon: "terminal") {
+                    webhookStore.copySampleCurl()
+                }
+                .help("复制 webhook curl 示例")
+                HoverActionButton("测试通知", icon: "paperplane") {
+                    Task { await webhookStore.sendTestNotification() }
+                }
+                .disabled(!configStore.config.notificationsAllowed)
+                .help("发送本机测试通知")
+            }
         }
     }
 
@@ -263,7 +313,6 @@ struct MenuBarView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .padding(.horizontal, 8)
                 .padding(.vertical, 2)
             }
             .toggleStyle(.switch)
@@ -272,13 +321,11 @@ struct MenuBarView: View {
                 Text("请在系统设置 > 通用 > 登录项与扩展中允许 AmazeyinBar。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
             }
             if let launchAtLoginError {
                 Text(launchAtLoginError)
                     .font(.caption2)
                     .foregroundStyle(.red)
-                    .padding(.horizontal, 8)
             }
         }
     }
@@ -318,7 +365,6 @@ struct MenuBarView: View {
             .pickerStyle(.segmented)
             .frame(width: 120)
         }
-        .padding(.horizontal, 8)
         .padding(.vertical, 2)
     }
 
@@ -343,7 +389,6 @@ struct MenuBarView: View {
             .pickerStyle(.menu)
             .frame(width: 80)
         }
-        .padding(.horizontal, 8)
         .padding(.vertical, 2)
     }
 
@@ -361,11 +406,7 @@ struct MenuBarView: View {
                     .font(.body.weight(.medium))
                     .foregroundStyle(.black)
                 Spacer(minLength: 0)
-                Text(configStore.config.webhook?.allowsLockRequests == true ? "已启用" : "已关闭")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 8)
             .padding(.vertical, 2)
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
@@ -401,7 +442,6 @@ struct MenuBarView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 8)
             .padding(.vertical, 2)
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
@@ -539,7 +579,7 @@ private struct HoverActionButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: isDestructive ? 8 : 3) {
                 Image(systemName: icon)
                     .font(.system(size: 12, weight: .medium))
                     .frame(width: 16)
@@ -547,10 +587,11 @@ private struct HoverActionButton: View {
                 Text(title)
                     .font(.body.weight(.medium))
                     .foregroundStyle(foregroundColor)
-                Spacer(minLength: 0)
+                    .lineLimit(1)
             }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2)
+                .padding(.horizontal, isDestructive ? 8 : 0)
+                .padding(.vertical, isDestructive ? 2 : 0)
+                .frame(maxWidth: .infinity, minHeight: isDestructive ? nil : 27, alignment: isDestructive ? .leading : .center)
                 .background(backgroundColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
@@ -572,7 +613,7 @@ private struct HoverActionButton: View {
         if isHovered {
             return Color(red: 0.34, green: 0.61, blue: 0.95)
         }
-        return .clear
+        return isDestructive ? .clear : Color(white: 0.92)
     }
 
     private var foregroundColor: Color {

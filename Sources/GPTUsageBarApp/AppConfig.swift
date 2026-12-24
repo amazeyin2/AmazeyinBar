@@ -6,7 +6,10 @@ struct AppConfig: Codable {
     var accounts: [AccountConfig]
     var importOptions: ImportOptions?
     var webhook: WebhookConfig?
+    var allowNotifications: Bool?
+    var notificationsAllowed: Bool { allowNotifications ?? true }
     var allowAudioReceiving: Bool?
+    var showRunCat: Bool?
     var statusBarAccountLimit: Int?
     var calendarDisplay: CalendarDisplayOptions?
 
@@ -45,6 +48,7 @@ struct AppConfig: Codable {
             token: "REPLACE_WITH_WEBHOOK_TOKEN",
             allowLockRequests: false
         ),
+        allowNotifications: true,
         allowAudioReceiving: false,
         statusBarAccountLimit: 2,
         calendarDisplay: CalendarDisplayOptions()
@@ -78,7 +82,7 @@ struct ImportOptions: Codable {
     var includeDisabledAccounts: Bool
 }
 
-struct WebhookConfig: Codable {
+struct WebhookConfig: Codable, Equatable {
     var enabled: Bool
     var bindAddress: String
     var port: Int

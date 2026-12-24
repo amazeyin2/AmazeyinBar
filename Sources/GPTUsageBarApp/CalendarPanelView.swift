@@ -7,7 +7,6 @@ private let calendarBlue = Color(red: 0.10, green: 0.42, blue: 0.92)
 struct CalendarPanelView: View {
     @EnvironmentObject private var store: CalendarStore
     @EnvironmentObject private var configStore: ConfigStore
-    let onShowSettings: () -> Void
 
     private var options: CalendarDisplayOptions { configStore.config.calendarDisplay ?? CalendarDisplayOptions() }
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 3), count: 7)
@@ -48,12 +47,6 @@ struct CalendarPanelView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-            Button(action: onShowSettings) {
-                Image(systemName: "gearshape")
-                    .frame(width: 24, height: 24)
-            }
-            .help("打开设置")
-            .accessibilityLabel("打开设置")
         }
         .buttonStyle(.plain)
         .font(.system(size: 13, weight: .medium))
@@ -203,16 +196,21 @@ struct CalendarSettingsControls: View {
             Text("日历显示")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-            option("系统日程", keyPath: \.systemEvents)
-            option("农历", keyPath: \.lunar)
-            option("节日和节气", keyPath: \.festivalsAndTerms)
-            option("节假日倒计时与调休", keyPath: \.holidayCountdownAndWorkdays)
+            HStack(spacing: 16) {
+                option("系统日程", keyPath: \.systemEvents)
+                option("农历", keyPath: \.lunar)
+            }
+            HStack(spacing: 16) {
+                option("节日和节气", keyPath: \.festivalsAndTerms)
+                option("倒计时与调休", keyPath: \.holidayCountdownAndWorkdays)
+                    .help("节假日倒计时与调休")
+            }
             if let saveError {
                 Text(saveError).font(.caption2).foregroundStyle(.red)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8)
     }
 
     private func option(_ title: String, keyPath: WritableKeyPath<CalendarDisplayOptions, Bool>) -> some View {
@@ -228,7 +226,7 @@ struct CalendarSettingsControls: View {
                     do {
                         try configStore.setCalendarDisplay(options)
                         saveError = nil
-                        if title == "系统日程" {
+                        if keyPath == \.systemEvents {
                             Task { await calendarStore.openCalendar(showEvents: enabled) }
                         }
                     } catch {
@@ -240,6 +238,5 @@ struct CalendarSettingsControls: View {
             .toggleStyle(.switch)
         }
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, 8)
     }
 }

@@ -18,7 +18,7 @@ final class UsageStore: ObservableObject {
     private let curlImportService: CurlImportService
     private let sub2APIAdminService: Sub2APIAdminService
     private var refreshTask: Task<Void, Never>?
-    private var isScreenLocked = false
+    @Published private(set) var isScreenLocked = false
 
     init(
         configStore: ConfigStore,
@@ -284,7 +284,7 @@ final class UsageStore: ObservableObject {
     }
 }
 
-struct StatusUsageItem: Identifiable {
+struct StatusUsageItem: Identifiable, Equatable {
     enum Window: String {
         case fiveHour
         case sevenDay

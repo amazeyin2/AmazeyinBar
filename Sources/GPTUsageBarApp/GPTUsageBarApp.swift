@@ -8,11 +8,14 @@ struct GPTUsageBarApp: App {
     @StateObject private var webhookStore: WebhookStore
     @StateObject private var audioReceiver: LANAudioReceiver
     @StateObject private var calendarStore: CalendarStore
+    @StateObject private var runner: RunCat
 
     init() {
         let configStore = ConfigStore()
         _configStore = StateObject(wrappedValue: configStore)
-        _usageStore = StateObject(wrappedValue: UsageStore(configStore: configStore))
+        let usageStore = UsageStore(configStore: configStore)
+        _usageStore = StateObject(wrappedValue: usageStore)
+        _runner = StateObject(wrappedValue: RunCat(config: configStore, usage: usageStore))
         _webhookStore = StateObject(wrappedValue: WebhookStore(configStore: configStore))
         _audioReceiver = StateObject(wrappedValue: LANAudioReceiver(configStore: configStore))
         _calendarStore = StateObject(wrappedValue: CalendarStore(appSupportDirectory: configStore.appSupportDirectory))
@@ -29,6 +32,7 @@ struct GPTUsageBarApp: App {
                 .environmentObject(calendarStore)
         } label: {
             StatusBarLabelView()
+                .environmentObject(runner)
                 .environmentObject(configStore)
                 .environmentObject(usageStore)
                 .environmentObject(calendarStore)
@@ -45,6 +49,8 @@ struct GPTUsageBarApp: App {
 }
 
 private struct StatusBarLabelView: View {
+    @EnvironmentObject private var runner: RunCat
+    @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var configStore: ConfigStore
     @EnvironmentObject private var usageStore: UsageStore
     @EnvironmentObject private var calendarStore: CalendarStore
@@ -53,37 +59,49 @@ private struct StatusBarLabelView: View {
         let limit = configStore.config.effectiveStatusBarAccountLimit
         let items = usageStore.statusUsageItems(limit: limit)
         let hiddenCount = usageStore.hiddenStatusRingCount(limit: limit)
-        let dateSpacing = items.isEmpty ? "" : String(repeating: "\u{00A0}", count: 4)
-
-        HStack(spacing: 6) {
-            if !items.isEmpty {
-                Image(nsImage: StatusBarRenderer.render(items: items))
-                    .interpolation(.high)
-                    .antialiased(true)
-
-                if hiddenCount > 0 {
-                    Text("+\(hiddenCount)")
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.secondary)
-                }
-            } else {
-                Text("GPT")
-                    .font(.system(size: 12, weight: .semibold))
-            }
-            Text(verbatim: dateSpacing + CalendarDateInfo.statusDate(calendarStore.today))
-                .font(.system(size: 11, weight: .semibold))
-                .lineLimit(1)
-        }
-        .fixedSize()
+        let date = CalendarDateInfo.statusDate(calendarStore.today)
+        let extra = items.isEmpty ? "GPT" : hiddenCount > 0 ? "+\(hiddenCount)" : ""
+        Image(nsImage: StatusBarRenderer.render(items: items, extra: extra, date: date,
+                                                frame: runner.frame, dark: colorScheme == .dark))
+            .interpolation(.high)
+            .accessibilityLabel("\(extra) \(date)")
     }
 }
 
+@MainActor
 private enum StatusBarRenderer {
-    static func render(items: [StatusUsageItem]) -> NSImage {
+    private static var lastItems: [StatusUsageItem] = []
+    private static var lastDate = ""
+    private static var lastExtra = ""
+    private static var lastDark = false
+    private static var cache: [Int: NSImage] = [:]
+
+    static func render(items: [StatusUsageItem], extra: String, date: String, frame: Int?, dark: Bool) -> NSImage {
+        if items != lastItems || dark != lastDark || date != lastDate || extra != lastExtra {
+            lastDate = date
+            lastExtra = extra
+            lastItems = items
+            lastDark = dark
+            cache.removeAll()
+        }
+        let key = frame ?? -1
+        if let cached = cache[key] { return cached }
+        let catWidth: CGFloat = frame == nil ? 0 : 30
+        let ink = dark ? NSColor.white : .black
+        func label(_ text: String, size: CGFloat) -> NSAttributedString {
+            NSAttributedString(string: text, attributes: [
+                .font: NSFont.systemFont(ofSize: size, weight: .semibold), .foregroundColor: ink
+            ])
+        }
+        let suffix = label(extra, size: items.isEmpty ? 12 : 10)
+        let day = label(date, size: 13)
         let ringSize: CGFloat = 18
         let spacing: CGFloat = 4
         let width = (ringSize * CGFloat(items.count)) + (spacing * CGFloat(max(items.count - 1, 0)))
-        let size = NSSize(width: width, height: ringSize)
+        let suffixX = width + (width > 0 && !extra.isEmpty ? 5 : 0)
+        let dateX = suffixX + ceil(suffix.size().width) + 14
+        let dateEnd = dateX + ceil(day.size().width)
+        let size = NSSize(width: dateEnd + (frame == nil ? 0 : 6 + catWidth), height: ringSize)
         let image = NSImage(size: size)
 
         image.lockFocus()
@@ -93,12 +111,24 @@ private enum StatusBarRenderer {
         NSColor.clear.setFill()
         NSBezierPath(rect: NSRect(origin: .zero, size: size)).fill()
 
+        suffix.draw(at: NSPoint(x: suffixX, y: floor((ringSize - suffix.size().height) / 2)))
+        day.draw(at: NSPoint(x: dateX, y: floor((ringSize - day.size().height) / 2)))
+        if let frame, let sprite = RunCat.sprite {
+            let target = NSRect(x: dateEnd + 6, y: 0, width: catWidth, height: ringSize)
+            let source = NSRect(x: CGFloat(frame) * 72, y: 0, width: 72, height: 44)
+            sprite.draw(in: target, from: source, operation: .sourceOver, fraction: 1)
+            if !dark {
+                NSColor.black.setFill()
+                target.fill(using: .sourceAtop)
+            }
+        }
         for (index, item) in items.enumerated() {
             let originX = CGFloat(index) * (ringSize + spacing)
             drawRing(item: item, in: NSRect(x: originX, y: 0, width: ringSize, height: ringSize))
         }
 
         image.isTemplate = false
+        cache[key] = image
         return image
     }
 

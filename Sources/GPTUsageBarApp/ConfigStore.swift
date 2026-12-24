@@ -50,6 +50,18 @@ final class ConfigStore: ObservableObject {
         try save(updatedConfig)
     }
 
+    func setRunCatVisible(_ visible: Bool) throws {
+        var updated = config
+        updated.showRunCat = visible
+        try save(updated)
+    }
+
+    func setNotificationsAllowed(_ allowed: Bool) throws {
+        var updated = config
+        updated.allowNotifications = allowed
+        try save(updated)
+    }
+
     func setAudioReceivingAllowed(_ allowed: Bool) throws {
         var updatedConfig = config
         updatedConfig.allowAudioReceiving = allowed
