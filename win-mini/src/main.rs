@@ -12,6 +12,8 @@ use windows_sys::Win32::{
     UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 mod api;
+mod settings;
+mod tip;
 use api::*;
 fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -152,7 +154,7 @@ fn pos_file() -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap())
         .join("AmazeyinQuota/float.json")
 }
-const DEFAULT_W: i32 = 92;
+const DEFAULT_W: i32 = MIN_W;
 const MIN_W: i32 = 72;
 const MAX_W: i32 = 276;
 fn dims(width: i32, d: i32) -> (i32, i32) {
@@ -331,6 +333,10 @@ fn ms(m: u32) -> u32 {
     m * 60_000
 }
 struct App {
+    tip: HWND,
+    hover: Option<usize>,
+    keyboard: Option<usize>,
+    pressed: Option<usize>,
     h: HWND,
     scale: i32,
     edits: [HWND; 3],
@@ -367,10 +373,11 @@ impl App {
     unsafe fn new(h: HWND) -> Self {
         let (anchor, width, transparency) = previous();
         let scale = GetDpiForWindow(h) as i32;
-        let editfont = font(dpi(15, scale), false, "Segoe UI");
+        let editfont = font(dpi(14, scale), false, "Microsoft YaHei UI");
         let edits = [0, 1, 2].map(|i| {
+            let (l, t, b, height) = settings::field(i, scale);
             let e = CreateWindowExW(
-                WS_EX_CLIENTEDGE,
+                0,
                 w("EDIT").as_ptr(),
                 null(),
                 WS_CHILD
@@ -383,17 +390,20 @@ impl App {
                     } else {
                         0
                     },
-                dpi(if i == 2 { 187 } else { 30 }, scale),
-                dpi(if i == 2 { 361 } else { 154 + 82 * i }, scale),
-                dpi(if i == 2 { 74 } else { 356 }, scale),
-                dpi(34, scale),
+                l,
+                t,
+                b,
+                height,
                 h,
                 (i + 1) as _,
                 null_mut(),
                 null(),
             );
             SendMessageW(e, WM_SETFONT, editfont as _, 1);
-            SendMessageW(e, 0xc5, 512, 0);
+            SendMessageW(e, 0xc5, if i == 2 { 5 } else { 512 }, 0);
+            if i == 1 {
+                SendMessageW(e, 0xcc, 0x2022, 0);
+            }
             e
         });
         let mut light = 1u32;
@@ -408,8 +418,13 @@ impl App {
             &mut cb,
         );
         let c = load();
+        settings::DARK.set(light == 0);
         Self {
             h,
+            tip: null_mut(),
+            hover: None,
+            keyboard: None,
+            pressed: None,
             scale,
             edits,
             interval: read_minutes(),
@@ -504,7 +519,7 @@ impl App {
             if style & WS_EX_LAYERED != 0 {
                 SetWindowLongW(self.h, GWL_EXSTYLE, (style & !WS_EX_LAYERED) as i32);
             }
-            let (b, h) = (s(416), s(558));
+            let (b, h) = (s(416), s(self.panel_height()));
             let p = constrain(r, self.anchor, b, h);
             SetWindowRgn(
                 self.h,
@@ -525,6 +540,7 @@ impl App {
     }
 
     unsafe fn show(&mut self) {
+        self.hide_tip();
         self.compact = false;
         self.place();
         SetForegroundWindow(self.h);
@@ -535,6 +551,7 @@ impl App {
             self.sync(false);
         }
         self.compact = true;
+        self.hover = None;
         self.drag = None;
         self.place()
     }
@@ -643,13 +660,16 @@ impl App {
         self.worker = None;
         KillTimer(self.h, 2);
         self.setup = open;
+        self.keyboard = None;
+        self.hover = None;
+        self.pressed = None;
         if open {
             self.data.rows.clear();
             self.idx = 0;
             self.offset = 0;
             self.demo = false;
             self.failed = false;
-            self.status = "仅在本机加密保存，支持受限密钥和查看码".into();
+            self.status = settings::HINT.into();
             SetWindowTextW(self.edits[2], w(&self.interval.to_string()).as_ptr());
             SetWindowTextW(self.edits[0], w(&self.c.host).as_ptr());
             SetWindowTextW(self.edits[1], w(&self.c.key).as_ptr());
@@ -659,7 +679,11 @@ impl App {
         for e in self.edits {
             ShowWindow(e, if open { SW_SHOW } else { SW_HIDE });
         }
-        self.update()
+        if !self.compact {
+            self.place()
+        } else {
+            self.update()
+        }
     }
     unsafe fn update(&self) {
         if self.compact {
@@ -721,6 +745,7 @@ impl App {
         };
         self.worker = None;
         KillTimer(self.h, 2);
+        let old_height = self.panel_height();
         match result {
             Ok(mut d) => {
                 self.failed = false;
@@ -783,7 +808,14 @@ impl App {
                 };
             }
         }
-        self.update();
+        if !self.tip.is_null() {
+            self.show_tip()
+        }
+        if !self.compact && old_height != self.panel_height() {
+            self.place()
+        } else {
+            self.update()
+        }
     }
     unsafe fn menu(&mut self) {
         let m = CreatePopupMenu();
@@ -872,6 +904,10 @@ impl App {
             5 => self.auto = startup(Some(!self.auto)),
             6 => {
                 self.dark = !self.dark;
+                settings::DARK.set(self.dark);
+                for e in self.edits {
+                    InvalidateRect(e, null(), 1);
+                }
                 self.update()
             }
             9 => {
@@ -885,91 +921,111 @@ impl App {
             _ => (),
         }
     }
-    unsafe fn click(&mut self, x: i32, y: i32) {
-        if y < 58 {
-            if x >= 365 {
-                self.fold();
-            } else if x >= 295 {
-                if self.setup {
-                    self.settings(false);
-                    self.sync(false)
-                } else {
-                    self.settings(true)
-                }
-            } else if x >= 225 {
-                self.sync(true)
+
+    unsafe fn setup_action(&mut self, i: usize) {
+        self.pressed = None;
+        self.hover = None;
+        match i {
+            settings::BACK => {
+                self.settings(false);
+                self.sync(false)
             }
-        } else if self.setup {
-            if (356..400).contains(&y) && x >= 295 {
+            settings::CLOSE => self.fold(),
+            settings::SAVE => {
                 self.apply_interval();
-                return;
             }
-            if (295..340).contains(&y) {
-                if x < 215 {
-                    let c = Config {
-                        host: edit_text(self.edits[0]),
-                        key: edit_text(self.edits[1]),
-                        pick: String::new(),
-                        swap: self.c.swap,
-                        cache: Default::default(),
-                    };
-                    if let Err(e) = validate(&c) {
-                        self.status = e.into();
-                        self.update();
-                        return;
-                    }
-                    if !self.apply_interval() {
-                        return;
-                    }
-                    if self.c.host != c.host || self.c.key != c.key {
-                        self.c = c;
-                    }
-                    self.data.rows.clear();
-                    self.settings(false);
-                    self.sync(false)
-                } else if x < 305 {
-                    self.settings(false);
-                    self.demo = true;
-                    self.data = demo();
-                    self.idx = 0;
-                    self.offset = 0;
-                    self.status = "示例数据   ·   未连接实际账号".into();
-                    self.update()
+            settings::CONNECT => {
+                let c = Config {
+                    host: edit_text(self.edits[0]),
+                    key: edit_text(self.edits[1]),
+                    pick: String::new(),
+                    swap: self.c.swap,
+                    cache: Default::default(),
+                };
+                if let Err(e) = validate(&c) {
+                    self.status = e.into();
+                    self.update();
+                    return;
+                }
+                if !self.apply_interval() {
+                    return;
+                }
+                if self.c.host != c.host || self.c.key != c.key {
+                    self.c = c;
+                }
+                self.data.rows.clear();
+                self.settings(false);
+                self.sync(false)
+            }
+            settings::DEMO => {
+                self.settings(false);
+                self.demo = true;
+                self.data = demo();
+                self.idx = 0;
+                self.offset = 0;
+                self.status = "示例数据   ·   未连接实际账号".into();
+                self.place()
+            }
+            settings::CLEAR => {
+                if MessageBoxW(
+                    self.h,
+                    w("清除本机保存的连接和额度快照？服务器上的密钥仍然有效。").as_ptr(),
+                    w("清除连接").as_ptr(),
+                    MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2,
+                ) != IDOK
+                {
+                    return;
+                }
+                self.c = Config {
+                    host: HOST.into(),
+                    ..Default::default()
+                };
+                self.data.rows.clear();
+                self.settings(true);
+                self.status = if save(&self.c).is_ok() {
+                    "已清除 Rust 版连接信息"
                 } else {
-                    self.c = Config {
-                        host: HOST.into(),
-                        ..Default::default()
-                    };
-                    self.data.rows.clear();
-                    self.settings(true);
-                    self.status = if save(&self.c).is_ok() {
-                        "已清除 Rust 版连接信息"
-                    } else {
-                        "清除失败"
+                    "清除失败"
+                }
+                .into();
+                self.update()
+            }
+            _ => self.setup_focus(i),
+        }
+    }
+    unsafe fn click(&mut self, x: i32, y: i32) {
+        if self.setup {
+            let pressed = self.pressed.take();
+            if let Some(i) = settings::hit(x, y) {
+                if pressed == Some(i) {
+                    self.setup_action(i)
+                }
+            }
+            self.update();
+            return;
+        }
+        match self.detail_hit(x, y) {
+            Some(0) => self.sync(true),
+            Some(1) => self.settings(true),
+            Some(2) => self.fold(),
+            Some(3) => self.page(false),
+            Some(4) => self.page(true),
+            Some(5) => {
+                PostMessageW(self.h, WM_APP + 5, 0, 0);
+            }
+            None => (),
+            Some(id) => {
+                let idx = self.offset + id - 6;
+                if let Some(a) = self.data.rows.get(idx) {
+                    self.idx = idx;
+                    if !self.demo {
+                        self.c.pick = a.name.clone();
+                        if let Err(e) = save(&self.c) {
+                            self.status = e.into()
+                        }
                     }
-                    .into();
                     self.update()
                 }
-            }
-        } else if y >= 505 {
-            if x >= 335 {
-                PostMessageW(self.h, WM_APP + 5, 0, 0);
-            } else if x >= 260 {
-                self.page(true)
-            } else if x >= 190 {
-                self.page(false)
-            }
-        } else if y >= 88 {
-            let idx = self.offset + ((y - 88) / 139) as usize;
-            if let Some(a) = self.data.rows.get(idx) {
-                self.idx = idx;
-                if !self.demo {
-                    self.c.pick = a.name.clone();
-                    if let Err(e) = save(&self.c) {
-                        self.status = e.into()
-                    }
-                }
-                self.update()
             }
         }
     }
@@ -991,203 +1047,36 @@ impl App {
         let target = BeginPaint(self.h, &mut ps);
         let dc = CreateCompatibleDC(target);
         let s = |x| dpi(x, self.scale);
-        let (width, height) = (s(416), s(558));
+        let (width, height) = (s(416), s(self.panel_height()));
         let image = CreateCompatibleBitmap(target, width, height);
         let old = SelectObject(dc, image);
-        let rect = |x, y, b, h| RECT {
-            left: s(x),
-            top: s(y),
-            right: s(x + b),
-            bottom: s(y + h),
-        };
-        let box_at = |x, y, b, h, c| {
-            let brush = CreateSolidBrush(rgb(c));
-            FillRect(dc, &rect(x, y, b, h), brush);
-            DeleteObject(brush);
-        };
-        let fs = [
-            font(s(13), false, "Microsoft YaHei UI"),
-            font(s(15), true, "Microsoft YaHei UI"),
-            font(s(21), true, "Microsoft YaHei UI"),
-        ];
-        let text = |x, y, b, h, txt: &str, f: usize, c| {
-            label(dc, rect(x, y, b, h), txt, fs[f], c, DT_END_ELLIPSIS)
-        };
-        let (bg, card, ink, sub, edge, blue, green) = if self.dark {
-            (
-                0x141b25, 0x212b38, 0xf2f6ff, 0xabbccf, 0x35465a, 0x50b7ff, 0x51db90,
-            )
-        } else {
-            (
-                0xf0f4f9, 0xffffff, 0x172841, 0x52657e, 0xdce6f0, 0x0874cf, 0x058850,
-            )
-        };
-        let btn = |x, y, b, t: &str, primary| {
-            box_at(x, y, b, 34, if primary { 0x116bc1 } else { card });
-            label(
-                dc,
-                rect(x, y, b, 34),
-                t,
-                fs[0],
-                if primary { 0xffffff } else { blue },
-                DT_CENTER,
-            )
-        };
-        box_at(0, 0, 416, 558, bg);
-        box_at(0, 0, 416, 3, blue);
-        box_at(208, 0, 208, 3, green);
-        text(
-            18,
-            13,
-            196,
-            36,
-            if self.setup {
-                "连接设置"
-            } else {
-                "Codex 剩余额度"
-            },
-            2,
-            ink,
-        );
-        if !self.setup {
-            btn(229, 15, 58, "刷新", false)
-        }
-        btn(295, 15, 58, if self.setup { "返回" } else { "设置" }, false);
-        btn(361, 15, 38, "×", false);
-        text(20, 52, 383, 28, &self.status, 0, sub);
-        if self.setup {
-            box_at(16, 90, 384, 192, card);
-            text(30, 107, 350, 35, "服务地址", 1, ink);
-            text(30, 190, 350, 35, "受限密钥或查看码", 1, ink);
-            btn(24, 298, 175, "验证并保存", true);
-            btn(213, 298, 85, "示例", false);
-            btn(310, 298, 82, "清除", false);
-            box_at(16, 346, 384, 100, card);
-            text(30, 361, 152, 34, "自动刷新间隔", 1, ink);
-            text(267, 361, 40, 34, "分钟", 0, sub);
-            btn(309, 361, 76, "保存", true);
-            text(
-                30,
-                404,
-                354,
-                27,
-                "1 – 1440 分钟，默认 5 分钟。手动刷新随时可用。",
-                0,
-                sub,
-            );
-            text(24, 460, 370, 32, "受限密钥仅连接 sub.amazeyin.com", 0, sub);
-            text(
-                24,
-                493,
-                370,
-                30,
-                "使用 qb_ 查看码时，请先填写 HTTPS 服务根地址。",
-                0,
-                sub,
-            );
-        } else {
-            if self.data.rows.is_empty() {
-                text(
-                    28,
-                    236,
-                    360,
-                    40,
-                    if self.worker.is_some() {
-                        "正在获取账号列表与额度…"
-                    } else {
-                        "没有可显示的额度，请检查连接设置。"
-                    },
-                    1,
-                    sub,
-                );
-            }
-            for (k, a) in self.data.rows.iter().enumerate().skip(self.offset).take(3) {
-                let y = 88 + (k - self.offset) as i32 * 139;
-                box_at(16, y, 384, 130, card);
-                if k == self.idx {
-                    box_at(16, y, 4, 130, blue)
-                }
-                text(31, y + 5, 228, 32, &a.name, 1, ink);
-                let time = if a.warn {
-                    "上次额度 · 待更新".into()
-                } else if let Some(t) = a.stamp {
-                    format!("{}前", span(now() - t))
-                } else {
-                    "更新时间未知".into()
-                };
-                label(
-                    dc,
-                    rect(253, y + 6, 132, 31),
-                    &time,
-                    fs[0],
-                    sub,
-                    DT_RIGHT | DT_END_ELLIPSIS,
-                );
-                for j in 0..2 {
-                    if !a.show[j] {
-                        continue;
-                    }
-                    let shift = y
-                        + 37
-                        + if a.show == [true, true] {
-                            j as i32 * 43
-                        } else {
-                            19
-                        };
-                    let win = a.windows[j];
-                    let color = if a.warn {
-                        if self.dark {
-                            0xff9a40
-                        } else {
-                            0xc25506
-                        }
-                    } else {
-                        [blue, green][j]
-                    };
-                    let n = a.display(j);
-                    text(32, shift, 65, 26, ["5 小时", "7 天"][j], 0, color);
-                    text(101, shift, 77, 26, &pct(n), 1, ink);
-                    label(
-                        dc,
-                        rect(180, shift, 204, 26),
-                        &win.time(),
-                        fs[0],
-                        sub,
-                        DT_RIGHT,
-                    );
-                    box_at(32, shift + 29, 352, 5, edge);
-                    box_at(32, shift + 29, 352 * n.unwrap_or(0) as i32 / 100, 5, color);
-                }
-            }
-            text(
-                18,
-                509,
-                170,
-                34,
-                &format!(
-                    "点击切换账号   {}/{}",
-                    self.offset / 3 + 1,
-                    self.data.rows.len().div_ceil(3).max(1)
-                ),
-                0,
-                sub,
-            );
-            btn(192, 509, 61, "上一页", false);
-            btn(261, 509, 61, "下一页", false);
-            btn(339, 509, 60, "退出", false);
-        }
+        self.panel_paint(dc);
         BitBlt(target, 0, 0, width, height, dc, 0, 0, SRCCOPY);
         SelectObject(dc, old);
         DeleteObject(image);
-        for f in fs {
-            DeleteObject(f);
-        }
         DeleteDC(dc);
         EndPaint(self.h, &ps);
     }
     unsafe fn event(&mut self, msg: u32, wp: usize, lp: isize) -> bool {
         let h = self.h;
+
         match msg {
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_CLOSE | WM_WTSSESSION_CHANGE
+            | WM_DISPLAYCHANGE | WM_DPICHANGED => self.hide_tip(),
+            _ => {}
+        }
+        match msg {
+            WM_MOUSEMOVE if self.compact && self.drag.is_none() && self.tip.is_null() => {
+                let mut ev = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as _,
+                    dwFlags: TME_HOVER | TME_LEAVE,
+                    hwndTrack: h,
+                    dwHoverTime: 250,
+                };
+                TrackMouseEvent(&mut ev);
+            }
+            0x02a1 if self.compact => self.show_tip(),
+            0x02a3 if self.compact => self.hide_tip(),
             WM_PAINT => {
                 if self.compact {
                     ValidateRect(h, null());
@@ -1197,10 +1086,76 @@ impl App {
             }
             WM_ERASEBKGND => {}
             WM_TIMER if wp == 2 => self.poll(),
-            WM_TIMER if wp == 1 => self.update(),
+            WM_TIMER if wp == 1 => {
+                self.update();
+                if !self.tip.is_null() {
+                    self.show_tip()
+                }
+            }
             WM_TIMER if wp == 3 => self.sync(false),
             WM_COMMAND if lp == self.edits[0] as isize && wp >> 16 == EN_CHANGE as usize => {
                 SetWindowTextW(self.edits[1], w("").as_ptr());
+            }
+
+            WM_COMMAND if self.setup && [0x100, 0x200].contains(&(wp >> 16)) => {
+                if wp >> 16 == 0x100 {
+                    self.keyboard = None;
+                }
+                self.update();
+            }
+            WM_MOUSEMOVE if !self.compact => {
+                let (x, y) = (
+                    (lp as i16 as i32) * 96 / self.scale,
+                    ((lp >> 16) as i16 as i32) * 96 / self.scale,
+                );
+                let i = if self.setup {
+                    settings::hit(x, y)
+                } else {
+                    self.detail_hit(x, y)
+                };
+                if i != self.hover {
+                    self.hover = i;
+                    self.update();
+                }
+                if i.is_some() {
+                    let mut ev = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: h,
+                        dwHoverTime: 0,
+                    };
+                    TrackMouseEvent(&mut ev);
+                }
+            }
+            0x02a3 if !self.compact => {
+                self.hover = None;
+                self.update();
+            }
+            WM_LBUTTONDOWN if self.setup && !self.compact => {
+                let i = settings::hit(
+                    (lp as i16 as i32) * 96 / self.scale,
+                    ((lp >> 16) as i16 as i32) * 96 / self.scale,
+                );
+                self.pressed = i;
+                self.keyboard = None;
+                if let Some(idx) = i {
+                    if idx >= 6 {
+                        self.setup_focus(idx);
+                    } else {
+                        SetFocus(h);
+                        SetCapture(h);
+                    }
+                }
+                self.update();
+            }
+            WM_LBUTTONUP if self.setup && !self.compact => {
+                if GetCapture() == h {
+                    ReleaseCapture();
+                }
+                self.click(
+                    (lp as i16 as i32) * 96 / self.scale,
+                    ((lp >> 16) as i16 as i32) * 96 / self.scale,
+                );
             }
             WM_RBUTTONUP => self.menu(),
             WM_SETCURSOR if self.compact => {
@@ -1240,6 +1195,9 @@ impl App {
                 }
             }
             WM_CAPTURECHANGED => {
+                if self.pressed.take().is_some() {
+                    self.update();
+                }
                 if self.drag.take().is_some() {
                     self.place();
                     self.persist();
@@ -1294,16 +1252,10 @@ impl App {
             }
             WM_DPICHANGED => {
                 self.scale = (wp & 65535) as i32;
-                let newfont = font(dpi(15, self.scale), false, "Segoe UI");
+                let newfont = font(dpi(14, self.scale), false, "Microsoft YaHei UI");
                 for (i, e) in self.edits.iter().enumerate() {
-                    MoveWindow(
-                        *e,
-                        dpi(if i == 2 { 187 } else { 30 }, self.scale),
-                        dpi(if i == 2 { 361 } else { 154 + 82 * i as i32 }, self.scale),
-                        dpi(if i == 2 { 74 } else { 356 }, self.scale),
-                        dpi(34, self.scale),
-                        1,
-                    );
+                    let (l, t, b, height) = settings::field(i, self.scale);
+                    MoveWindow(*e, l, t, b, height, 1);
                     SendMessageW(*e, WM_SETFONT, newfont as _, 1);
                 }
                 DeleteObject(self.editfont);
@@ -1317,6 +1269,9 @@ impl App {
     }
 }
 unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+    if msg == WM_CTLCOLOREDIT {
+        return settings::edit_brush(wp as HDC);
+    }
     if APP.with(|a| {
         a.try_borrow_mut()
             .ok()
@@ -1409,7 +1364,7 @@ fn main() {
             app.data = demo();
             app.status = "示例数据".into();
             app.update()
-        } else if app.c.key.is_empty() {
+        } else if app.c.key.is_empty() || args.iter().any(|s| s == "--settings") {
             app.settings(true)
         } else {
             app.sync(false)
@@ -1429,20 +1384,42 @@ fn main() {
                 SendMessageW(h, WM_CLOSE, 0, 0);
                 continue;
             }
-            if msg.message == WM_KEYDOWN && msg.wParam == 9 {
-                APP.with(|a| {
-                    if let Some(x) = a.borrow().as_ref() {
-                        if x.setup {
-                            let next = x
-                                .edits
-                                .iter()
-                                .position(|e| *e == GetFocus())
-                                .map_or(0, |i| (i + 1) % 3);
-                            SetFocus(x.edits[next]);
+
+            if msg.message == WM_KEYDOWN && [9, 13, 32].contains(&msg.wParam) {
+                let done = APP.with(|a| {
+                    let mut borrow = a.borrow_mut();
+                    let Some(x) = borrow.as_mut() else {
+                        return false;
+                    };
+                    if !x.setup || x.compact {
+                        return false;
+                    }
+                    if msg.wParam == 9 {
+                        x.setup_tab(GetKeyState(16) < 0);
+                        return true;
+                    }
+                    if msg.lParam & (1 << 30) != 0 {
+                        return msg.wParam == 13 || GetFocus() == h;
+                    }
+                    if GetFocus() == h {
+                        if let Some(i) = x.keyboard {
+                            x.setup_action(i);
+                            return true;
                         }
                     }
+                    if msg.wParam == 13 {
+                        if GetFocus() == x.edits[2] {
+                            x.setup_action(settings::SAVE)
+                        } else {
+                            x.setup_action(settings::CONNECT)
+                        }
+                        return true;
+                    }
+                    false
                 });
-                continue;
+                if done {
+                    continue;
+                }
             }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
