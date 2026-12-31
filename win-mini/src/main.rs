@@ -11,6 +11,7 @@ use windows_sys::Win32::{
     System::{LibraryLoader::*, Registry::*, RemoteDesktop::*, Threading::*},
     UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
+core::arch::global_asm!(include_str!(concat!(env!("OUT_DIR"), "/icon.s")));
 mod api;
 mod settings;
 mod tip;
@@ -1333,6 +1334,7 @@ fn main() {
         }
         let wc = WNDCLASSW {
             style: 0,
+            hIcon: LoadIconW(inst, 1 as *const u16),
             hInstance: inst,
             lpfnWndProc: Some(proc),
             lpszClassName: class.as_ptr(),
