@@ -1,0 +1,77 @@
+name: Windows Mini
+on:
+  push:
+    branches: [win-mini]
+    paths:
+      - "win-mini/**"
+      - ".github/workflows/win-mini.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Test and build the standalone x64 binary
+        working-directory: win-mini
+        shell: pwsh
+        id: package
+        run: |
+          $toolchain = "stable-x86_64-pc-windows-gnu"
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo "+$toolchain" test --release --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo "+$toolchain" build --release --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $meta = cargo "+$toolchain" metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $version = $meta.packages[0].version
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Expected a numeric Mini version" }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $name = "AmazeyinBar-win-mini-x64.exe"
+          Copy-Item target/release/AmazeyinBar.exe "dist/$name"
+          $hash = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content "dist/$name.sha256" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AmazeyinBar-win-mini-x64
+          path: win-mini/dist/*
+          if-no-files-found: error
+
+  release:
+    if: github.ref == 'refs/heads/win-mini'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: win-mini-release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: AmazeyinBar-win-mini-x64
+      - name: Publish a separate Mini prerelease for each new Cargo version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -eu
+          sha256sum -c AmazeyinBar-win-mini-x64.exe.sha256
+          tag="win-mini-v$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Version already released. Download this build from Actions."
+            exit 0
+          fi
+          gh release create "$tag" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "AmazeyinBar Windows Mini v$VERSION" \
+            --notes "Windows x64 独立悬浮窗。下载 EXE 后直接运行。蓝色为 5 小时额度，绿色为 7 天额度。右键设置透明度、置顶及连接。程序未签名。[使用说明](https://github.com/$GH_REPO/blob/$GITHUB_SHA/win-mini/README.md)" \
+            AmazeyinBar-win-mini-x64.exe AmazeyinBar-win-mini-x64.exe.sha256

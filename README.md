@@ -1,3 +1,14 @@
+# AmazeyinBar · Windows Mini
+
+![蓝色 5 小时与绿色 7 天额度示例](win-mini/preview.png)
+
+[下载 Windows x64 单文件版](https://github.com/amazeyin2/AmazeyinBar/releases/download/win-mini-v1.0.0/AmazeyinBar-win-mini-x64.exe) · [校验文件](https://github.com/amazeyin2/AmazeyinBar/releases/download/win-mini-v1.0.0/AmazeyinBar-win-mini-x64.exe.sha256) · [使用说明与源码](win-mini/) · [Windows Mini 构建记录](https://github.com/amazeyin2/AmazeyinBar/actions/workflows/win-mini.yml?query=branch%3Awin-mini)
+
+Rust 原生桌面悬浮窗，支持拖动、缩放、调节透明度和定时刷新。断网时两圈显示橘色并保留上次额度。下方为主项目说明。
+
+---
+
+
 # AmazeyinBar
 
 **在 Windows 截图，到另一台 Windows 或 Mac 直接粘贴。** AmazeyinBar 在系统托盘或菜单栏接收剪贴板、Webhook 通知和局域网音频，也能查看日历与账号剩余额度。
